@@ -1,6 +1,7 @@
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const User = require("../models/User");
+const validPassword = require("../utils/passwordPolicy");
 
 const registerUser = async (req, res) => {
   try {
@@ -74,6 +75,7 @@ const registerUser = async (req, res) => {
         phone: user.phone,
         role: user.role,
         location: user.location,
+        mustChangePassword: Boolean(user.mustChangePassword),
       },
     });
   } catch (error) {
@@ -97,7 +99,9 @@ const loginUser = async (req, res) => {
     }
 
     // Find user by email
-    const user = await User.findOne({ email });
+    const user = await User.findOne({
+      email: String(email).trim().toLowerCase(),
+    });
 
     if (!user) {
       return res.status(401).json({
@@ -127,6 +131,7 @@ const loginUser = async (req, res) => {
       {
         id: user._id,
         role: user.role,
+        sessionVersion: user.sessionVersion || 0,
       },
       process.env.JWT_SECRET,
       {
@@ -145,6 +150,7 @@ const loginUser = async (req, res) => {
         phone: user.phone,
         role: user.role,
         location: user.location,
+        mustChangePassword: Boolean(user.mustChangePassword),
       },
     });
   } catch (error) {
@@ -156,7 +162,45 @@ const loginUser = async (req, res) => {
   }
 };
 
+const changePassword = async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body;
+    if (typeof currentPassword !== "string" || !validPassword(newPassword)) {
+      return res.status(400).json({
+        message:
+          "Enter your current password and a new password of at least 12 characters (maximum 72 UTF-8 bytes).",
+      });
+    }
+    const user = await User.findById(req.user.id);
+    if (!user || !(await bcrypt.compare(currentPassword, user.password))) {
+      return res
+        .status(400)
+        .json({ message: "Current password is incorrect." });
+    }
+    if (await bcrypt.compare(newPassword, user.password)) {
+      return res.status(400).json({ message: "Choose a different password." });
+    }
+    const password = await bcrypt.hash(newPassword, 12);
+    const result = await User.updateOne(
+      { _id: user._id, password: user.password, status: "active" },
+      {
+        $set: { password, mustChangePassword: false },
+        $inc: { sessionVersion: 1 },
+      },
+    );
+    if (!result.modifiedCount)
+      return res
+        .status(409)
+        .json({ message: "Account changed. Please sign in again." });
+    return res.json({ message: "Password changed. Please sign in again." });
+  } catch (error) {
+    console.error("Password change failed:", error.name);
+    return res.status(500).json({ message: "Unable to change password." });
+  }
+};
+
 module.exports = {
+  changePassword,
   registerUser,
   loginUser,
 };

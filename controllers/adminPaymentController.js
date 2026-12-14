@@ -142,12 +142,10 @@ const preparePayouts = async (req, res) => {
       !order.buyerConfirmedDelivery ||
       !order.deliveryAgent
     ) {
-      return res
-        .status(409)
-        .json({
-          message:
-            "Order must be paid, delivered and buyer-confirmed with an assigned delivery agent",
-        });
+      return res.status(409).json({
+        message:
+          "Order must be paid, delivered and buyer-confirmed with an assigned delivery agent",
+      });
     }
     // Do not silently apply new rates to legacy orders lacking a financial snapshot.
     if (
@@ -157,12 +155,10 @@ const preparePayouts = async (req, res) => {
         order.deliveryEarnings,
       ].every((v) => typeof v === "number")
     ) {
-      return res
-        .status(409)
-        .json({
-          message:
-            "Legacy order needs a reviewed financial breakdown before payout",
-        });
+      return res.status(409).json({
+        message:
+          "Legacy order needs a reviewed financial breakdown before payout",
+      });
     }
     const entries = [
       {

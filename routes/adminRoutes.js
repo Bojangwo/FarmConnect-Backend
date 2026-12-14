@@ -1,6 +1,8 @@
 const express = require("express");
 const {
   getAllUsers,
+  createDeliveryAgent,
+  resetAgentPassword,
   updateUserStatus,
   getAllOrders,
 } = require("../controllers/adminController");
@@ -34,6 +36,8 @@ router.get("/audit-logs", getAuditLogs);
 
 // Get all registered users
 router.get("/users", getAllUsers);
+router.post("/delivery-agents", createDeliveryAgent);
+router.patch("/delivery-agents/:userId/password", resetAgentPassword);
 
 router.get("/orders", getAllOrders);
 

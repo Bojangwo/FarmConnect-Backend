@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const Order = require("../models/Order");
+const Payment = require("../models/Payment");
 const Review = require("../models/Review");
 const Product = require("../models/Product");
 const User = require("../models/User");
@@ -35,6 +36,9 @@ const getMyOrders = async (req, res) => {
     }
 
     const orders = await Order.find(filter)
+      .select(
+        "-deliveryTracking.buyerLiveLocation -deliveryTracking.currentLocation",
+      )
       .populate("product", "name images price unit")
       .populate("buyer", "name phone")
       .populate("farmer", "name phone")
@@ -146,6 +150,9 @@ const getOrderById = async (req, res) => {
     }
 
     const order = await Order.findOne(filter)
+      .select(
+        "-deliveryTracking.buyerLiveLocation -deliveryTracking.currentLocation",
+      )
       .populate("product", "name description images price unit")
       .populate("buyer", "name phone")
       .populate("farmer", "name phone");
@@ -200,6 +207,7 @@ const updateOrderStatus = async (req, res) => {
       ready_for_delivery: [],
       completed: [],
       cancelled: [],
+      expired: [],
     };
 
     let responseStatus = 200;
@@ -231,7 +239,7 @@ const updateOrderStatus = async (req, res) => {
       }
 
       // Check whether this status change is allowed.
-      if (!allowedTransitions[order.status].includes(status)) {
+      if (!(allowedTransitions[order.status] || []).includes(status)) {
         responseStatus = 400;
         responseBody = {
           message: `Cannot change order status from ${order.status} to ${status}`,
@@ -241,6 +249,21 @@ const updateOrderStatus = async (req, res) => {
 
       // Restore product stock when an order is cancelled.
       if (status === "cancelled") {
+        const protectedPayment = await Payment.exists({
+          order: order._id,
+          status: { $in: ["initializing", "pending", "successful"] },
+        }).session(session);
+        if (
+          protectedPayment ||
+          !["unpaid", "failed"].includes(order.paymentStatus)
+        ) {
+          responseStatus = 409;
+          responseBody = {
+            message:
+              "Cannot cancel an order with a paid or unresolved payment. Reconciliation or refund is required.",
+          };
+          return;
+        }
         const product = await Product.findById(order.product).session(session);
 
         if (!product) {
@@ -387,6 +410,12 @@ const assignDeliveryAgent = async (req, res) => {
     order.deliveryAgent = agent._id;
     order.deliveryStatus = "assigned";
 
+    order.set("deliveryTracking.buyerLiveLocation", undefined);
+    order.markModified("deliveryTracking.buyerLiveLocation");
+
+    order.set("deliveryTracking.currentLocation", undefined);
+    order.markModified("deliveryTracking.currentLocation");
+
     await order.save();
 
     await createNotification({
@@ -494,6 +523,12 @@ const updateDeliveryStatus = async (req, res) => {
 
     // Update the current assignment's outcome when the delivery ends.
     if (deliveryStatus === "failed" || deliveryStatus === "delivered") {
+      order.set("deliveryTracking.buyerLiveLocation", undefined);
+      order.markModified("deliveryTracking.buyerLiveLocation");
+
+      order.set("deliveryTracking.currentLocation", undefined);
+      order.markModified("deliveryTracking.currentLocation");
+
       const history = Array.isArray(order.deliveryAssignmentHistory)
         ? order.deliveryAssignmentHistory
         : [];
@@ -651,6 +686,12 @@ const confirmDelivery = async (req, res) => {
     order.buyerConfirmedDelivery = true;
     order.buyerConfirmedAt = new Date();
     order.status = "completed";
+
+    order.set("deliveryTracking.buyerLiveLocation", undefined);
+    order.markModified("deliveryTracking.buyerLiveLocation");
+
+    order.set("deliveryTracking.currentLocation", undefined);
+    order.markModified("deliveryTracking.currentLocation");
 
     await order.save();
 

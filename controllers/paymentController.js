@@ -66,26 +66,63 @@ const initiatePayment = async (req, res) => {
       });
     }
 
-    // Reserve one active payment attempt before contacting the gateway.
+    // Lock the order and create the payment attempt atomically.
     let payment;
-
+    const session = await mongoose.startSession();
     try {
-      payment = await Payment.create({
-        order: order._id,
-        buyer: req.user.id,
-        provider: "modempay",
-        amount: order.totalAmount,
-        currency: order.currency,
-        status: "initializing",
+      await session.withTransaction(async () => {
+        const locked = await Order.findOneAndUpdate(
+          {
+            _id: order._id,
+            buyer: req.user.id,
+            status: "pending",
+            paymentStatus: { $in: ["unpaid", "failed"] },
+            $or: [
+              { paymentExpiresAt: null },
+              { paymentExpiresAt: { $gt: new Date() } },
+            ],
+          },
+          { $set: { paymentStatus: "pending" } },
+          { session, new: true },
+        );
+        if (!locked)
+          throw Object.assign(
+            new Error("Order expired or payment already in progress"),
+            { conflict: true },
+          );
+        const existing = await Payment.exists({
+          order: locked._id,
+          status: { $in: ["initializing", "pending", "successful"] },
+        }).session(session);
+        if (existing)
+          throw Object.assign(
+            new Error("An active or successful payment already exists"),
+            { conflict: true },
+          );
+        [payment] = await Payment.create(
+          [
+            {
+              order: locked._id,
+              buyer: req.user.id,
+              provider: "modempay",
+              amount: locked.totalAmount,
+              currency: locked.currency,
+              status: "initializing",
+            },
+          ],
+          { session },
+        );
       });
     } catch (error) {
-      if (error.code === 11000) {
+      if (error.conflict || error.code === 11000)
         return res.status(409).json({
-          message: "A payment attempt already exists for this order",
+          message: error.conflict
+            ? error.message
+            : "A payment attempt already exists",
         });
-      }
-
       throw error;
+    } finally {
+      await session.endSession();
     }
 
     try {
@@ -99,26 +136,10 @@ const initiatePayment = async (req, res) => {
 
       await payment.save();
 
-      const orderUpdate = await Order.updateOne(
-        {
-          _id: order._id,
-          status: "pending",
-          paymentStatus: { $in: ["unpaid", "failed"] },
-        },
-        {
-          $set: { paymentStatus: "pending" },
-        },
-      );
-
-      if (orderUpdate.matchedCount !== 1) {
-        console.error(
-          "Payment intent created, but order status could not be updated:",
-          payment._id.toString(),
-        );
-
+      if (order.paymentExpiresAt && order.paymentExpiresAt <= new Date()) {
         return res.status(409).json({
           message:
-            "Payment was created, but the order needs reconciliation. Do not initiate another payment.",
+            "Order deadline passed during payment initialization. Payment requires reconciliation.",
           paymentId: payment._id,
         });
       }
@@ -227,6 +248,13 @@ const getPendingPayment = async (req, res) => {
       return res.status(409).json({
         message: "Payment status has changed. Refresh your orders.",
         paymentStatus: result.paymentStatus,
+      });
+    }
+
+    if (order.paymentExpiresAt && order.paymentExpiresAt <= new Date()) {
+      return res.status(409).json({
+        message:
+          "Order payment deadline has passed. Existing payment is being reconciled.",
       });
     }
 

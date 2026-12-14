@@ -30,7 +30,7 @@ router.get(
 router.get(
   "/:orderId/pending",
   protect,
-  require("../middleware/roleMiddleware")("buyer"),
+  authorizeRoles("buyer", "farmer"),
   getPendingPayment,
 );
 

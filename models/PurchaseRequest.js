@@ -40,6 +40,30 @@ const purchaseRequestSchema = new mongoose.Schema(
       maxlength: 300,
     },
 
+    deliveryLocation: {
+      latitude: {
+        type: Number,
+        min: -90,
+        max: 90,
+        default: null,
+      },
+      longitude: {
+        type: Number,
+        min: -180,
+        max: 180,
+        default: null,
+      },
+      accuracy: {
+        type: Number,
+        min: 0,
+        default: null,
+      },
+      capturedAt: {
+        type: Date,
+        default: null,
+      },
+    },
+
     status: {
       type: String,
       enum: ["pending", "accepted", "rejected", "cancelled", "expired"],

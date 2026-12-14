@@ -13,6 +13,13 @@ const {
   confirmDelivery,
 } = require("../controllers/orderController");
 
+const {
+  updateBuyerLocation,
+  getBuyerLocation,
+  stopBuyerLocation,
+  startBuyerLocation,
+} = require("../controllers/buyerLocationController");
+
 const protect = require("../middleware/authMiddleware");
 const authorizeRoles = require("../middleware/roleMiddleware");
 
@@ -79,6 +86,37 @@ router.patch(
   protect,
   authorizeRoles("buyer", "farmer"),
   confirmDelivery,
+);
+
+// Buyer shares live GPS location.
+router.patch(
+  "/:orderId/buyer-location",
+  protect,
+  authorizeRoles("buyer", "farmer"),
+  updateBuyerLocation,
+);
+
+// Assigned delivery agent locates the buyer.
+router.get(
+  "/:orderId/buyer-location",
+  protect,
+  authorizeRoles("deliveryAgent"),
+  getBuyerLocation,
+);
+
+// Buyer stops live GPS sharing.
+router.delete(
+  "/:orderId/buyer-location",
+  protect,
+  authorizeRoles("buyer", "farmer"),
+  stopBuyerLocation,
+);
+
+router.post(
+  "/:orderId/buyer-location",
+  protect,
+  authorizeRoles("buyer", "farmer"),
+  startBuyerLocation,
 );
 
 module.exports = router;

@@ -120,6 +120,40 @@ const orderSchema = new mongoose.Schema(
       maxlength: 300,
     },
 
+    deliveryLocation: {
+      latitude: {
+        type: Number,
+        min: -90,
+        max: 90,
+        default: null,
+      },
+      longitude: {
+        type: Number,
+        min: -180,
+        max: 180,
+        default: null,
+      },
+      accuracy: {
+        type: Number,
+        min: 0,
+        default: null,
+      },
+      capturedAt: {
+        type: Date,
+        default: null,
+      },
+    },
+
+    paymentExpiresAt: {
+      type: Date,
+      default: null,
+    },
+
+    expiredAt: {
+      type: Date,
+      default: null,
+    },
+
     status: {
       type: String,
       enum: [
@@ -129,6 +163,7 @@ const orderSchema = new mongoose.Schema(
         "ready_for_delivery",
         "completed",
         "cancelled",
+        "expired",
       ],
       default: "pending",
     },
@@ -196,6 +231,41 @@ const orderSchema = new mongoose.Schema(
           default: null,
         },
       },
+
+      buyerLiveLocation: {
+        type: new mongoose.Schema(
+          {
+            latitude: {
+              type: Number,
+              min: -90,
+              max: 90,
+            },
+            longitude: {
+              type: Number,
+              min: -180,
+              max: 180,
+            },
+            accuracy: {
+              type: Number,
+              min: 0,
+            },
+            updatedAt: Date,
+            sharingEnabled: {
+              type: Boolean,
+              default: false,
+            },
+            assignmentId: {
+              type: mongoose.Schema.Types.ObjectId,
+            },
+            sessionId: {
+              type: String,
+            },
+          },
+          { _id: false },
+        ),
+        select: false,
+        default: undefined,
+      },
     },
 
     buyerConfirmedDelivery: {
@@ -212,5 +282,11 @@ const orderSchema = new mongoose.Schema(
     timestamps: true,
   },
 );
+
+orderSchema.index({
+  status: 1,
+  paymentStatus: 1,
+  paymentExpiresAt: 1,
+});
 
 module.exports = mongoose.model("Order", orderSchema);

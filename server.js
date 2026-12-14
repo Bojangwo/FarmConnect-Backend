@@ -15,11 +15,24 @@ const adminRoutes = require("./routes/adminRoutes");
 const notificationRoutes = require("./routes/notificationRoutes");
 
 const connectDB = require("./config/db");
+const mongoose = require("mongoose");
+const {
+  startPaymentReconciliationService,
+} = require("./services/paymentReconciliationService");
 
 const app = express();
 
 // Connect to MongoDB
-connectDB();
+async function startDatabaseWorkers() {
+  await connectDB();
+  await mongoose.connection.asPromise();
+  startPaymentReconciliationService();
+}
+
+startDatabaseWorkers().catch((error) => {
+  console.error("Database startup failed:", error.message);
+  process.exit(1);
+});
 
 // Middleware
 app.use(cors());
