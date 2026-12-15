@@ -89,6 +89,22 @@ const orderSchema = new mongoose.Schema(
       min: 0,
     },
 
+    deliveryPricing: {
+      type: new mongoose.Schema(
+        {
+          mode: { type: String, enum: ["fixed", "distance"], required: true },
+          distanceMeters: { type: Number, min: 0 },
+          baseFee: { type: Number, min: 0 },
+          includedKm: { type: Number, min: 0 },
+          perKm: { type: Number, min: 0 },
+          maxKm: { type: Number, min: 1 },
+          provider: { type: String, enum: ["openrouteservice"] },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+
     // Fixed financial snapshot taken at order creation.
     commissionRate: {
       type: Number,

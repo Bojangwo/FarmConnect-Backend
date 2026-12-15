@@ -11,7 +11,61 @@ function httpError(message, statusCode) {
   return Object.assign(new Error(message), { statusCode });
 }
 
-async function createOrderForRequest(purchaseRequest, session) {
+const { getRoadDistance, calculateDeliveryFee } = require("../services/deliveryPricingService");
+const { roundCheckout } = require("../services/checkoutRounding");
+const { createHmac, timingSafeEqual } = require("crypto");
+
+function quoteSignature(payload) {
+  if (!process.env.ORS_API_KEY) throw httpError("Routing not configured", 503);
+  return createHmac("sha256", process.env.ORS_API_KEY).update(payload).digest("hex");
+}
+function quoteContext(product, quantity, location, settings, buyer) {
+  return JSON.stringify([String(buyer), String(product._id), quantity, product.price,
+    product.location?.coordinates, location?.longitude, location?.latitude,
+    settings.deliveryPricingMode, settings.deliveryFee, settings.deliveryBaseFee, settings.deliveryIncludedKm,
+    settings.deliveryPerKm, settings.deliveryMaxKm]);
+}
+function readQuote(token, context) {
+  if (typeof token !== "string" || token.length > 4096) throw httpError("Calculate a fresh delivery quote", 409);
+  const [payload, signature, extra] = token.split(".");
+  if (!payload || !/^[a-f0-9]{64}$/.test(signature || "") || extra !== undefined ||
+      !timingSafeEqual(Buffer.from(signature, "hex"), Buffer.from(quoteSignature(payload), "hex")))
+    throw httpError("Invalid delivery quote", 409);
+  let quote;
+  try { quote = JSON.parse(Buffer.from(payload, "base64url").toString()); } catch { throw httpError("Invalid delivery quote", 409); }
+  if (quote.context !== context || !Number.isFinite(quote.expiresAt) || quote.expiresAt <= Date.now())
+    throw httpError("Delivery quote changed or expired. Calculate it again.", 409);
+  return quote.distanceMeters;
+}
+const getDeliveryQuote = async (req, res) => {
+  try {
+    const { product, quantityRequested, deliveryLocation } = req.body || {};
+    const quantity = Number(quantityRequested);
+    if (!mongoose.Types.ObjectId.isValid(product) || !Number.isFinite(quantity) || quantity < 0.01)
+      throw httpError("Invalid product or quantity", 400);
+    const item = await Product.findById(product);
+    if (!item || item.status !== "available" || item.moderation?.status === "removed" || item.quantity < quantity)
+      throw httpError("Product unavailable or insufficient stock", 409);
+    if (String(item.farmer) === String(req.user.id)) throw httpError("You cannot order your own product", 400);
+    const settings = await PaymentSettings.findOne({key: "default"});
+    if (!settings) throw httpError("Payment settings not configured", 503);
+    let deliveryFee = settings.deliveryFee, deliveryPricing = {mode: "fixed"}, quoteToken = null, expiresAt = null;
+    if (settings.deliveryPricingMode === "distance") {
+      const distanceMeters = await getRoadDistance(item.location?.coordinates, [deliveryLocation?.longitude, deliveryLocation?.latitude]);
+      ({deliveryFee, deliveryPricing} = calculateDeliveryFee(distanceMeters, settings));
+      expiresAt = Date.now() + 5 * 60 * 1000;
+      const payload = Buffer.from(JSON.stringify({context: quoteContext(item, quantity, deliveryLocation, settings, req.user.id), distanceMeters, expiresAt})).toString("base64url");
+      quoteToken = `${payload}.${quoteSignature(payload)}`;
+    }
+    const subtotal = Math.round(item.price * quantity * 100) / 100;
+    const rounded = roundCheckout(Math.round(subtotal * 100), Math.round(deliveryFee * 100));
+    return res.json({subtotal, deliveryFee: rounded.deliveryFeeBututs / 100, totalAmount: rounded.totalBututs / 100, deliveryPricing, quoteToken, expiresAt, currency: "GMD"});
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({message: error.statusCode ? error.message : "Could not calculate delivery quote"});
+  }
+};
+
+async function createOrderForRequest(purchaseRequest, session, quoteToken, legacy = false) {
   const expiryHours = Number(process.env.ORDER_PAYMENT_EXPIRY_HOURS || 24);
   if (!Number.isFinite(expiryHours) || expiryHours <= 0 || expiryHours > 168) {
     throw httpError("Invalid order expiration configuration", 500);
@@ -104,7 +158,16 @@ async function createOrderForRequest(purchaseRequest, session) {
   // Calculate money in bututs to avoid rounding errors.
   const unitPrice = product.price;
   const subtotalBututs = Math.round(requestedQuantity * unitPrice * 100);
-  const deliveryFeeBututs = Math.round(configuredDeliveryFee * 100);
+  let deliveryFeeBututs = Math.round(configuredDeliveryFee * 100);
+  let deliveryPricing = { mode: "fixed" };
+  if (settings.deliveryPricingMode === "distance" && !legacy) {
+    const distance = readQuote(quoteToken, quoteContext(product, requestedQuantity, purchaseRequest.deliveryLocation, settings, purchaseRequest.buyer));
+    const priced = calculateDeliveryFee(distance, settings);
+    deliveryFeeBututs = Math.round(priced.deliveryFee * 100);
+    deliveryPricing = priced.deliveryPricing;
+  }
+  const rounded = roundCheckout(subtotalBututs, deliveryFeeBututs);
+  deliveryFeeBututs = rounded.deliveryFeeBututs;
   const commissionBututs = Math.round((subtotalBututs * commissionRate) / 100);
 
   const subtotal = subtotalBututs / 100;
@@ -130,6 +193,7 @@ async function createOrderForRequest(purchaseRequest, session) {
         unitPrice,
         subtotal,
         deliveryFee,
+        deliveryPricing,
         commissionRate,
         commissionAmount,
         farmerEarnings,
@@ -160,6 +224,7 @@ const createPurchaseRequest = async (req, res) => {
       message = "",
       deliveryAddress = "",
       deliveryLocation,
+      quoteToken,
     } = req.body;
     if (!mongoose.Types.ObjectId.isValid(product))
       throw httpError("Invalid product ID", 400);
@@ -220,7 +285,7 @@ const createPurchaseRequest = async (req, res) => {
         ],
         { session },
       );
-      const order = await createOrderForRequest(request, session);
+      const order = await createOrderForRequest(request, session, quoteToken);
       result = { purchaseRequest: request, order };
     });
     try {
@@ -339,7 +404,7 @@ const respondToPurchaseRequest = async (req, res) => {
         return;
       }
 
-      const order = await createOrderForRequest(purchaseRequest, session);
+      const order = await createOrderForRequest(purchaseRequest, session, null, true);
 
       // Change the request to accepted only within the transaction.
       const updatedRequest = await PurchaseRequest.findOneAndUpdate(
@@ -414,6 +479,7 @@ const respondToPurchaseRequest = async (req, res) => {
 };
 
 module.exports = {
+  getDeliveryQuote,
   createPurchaseRequest,
   getFarmerPurchaseRequests,
   respondToPurchaseRequest,

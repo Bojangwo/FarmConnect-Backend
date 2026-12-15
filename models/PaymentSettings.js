@@ -10,6 +10,15 @@ const schema = new mongoose.Schema(
       required: true,
     },
     deliveryFee: { type: Number, default: 0, min: 0, required: true },
+    deliveryPricingMode: {
+      type: String,
+      enum: ["fixed", "distance"],
+      default: "fixed",
+    },
+    deliveryBaseFee: { type: Number, default: 50, min: 0 },
+    deliveryIncludedKm: { type: Number, default: 3, min: 0 },
+    deliveryPerKm: { type: Number, default: 10, min: 0 },
+    deliveryMaxKm: { type: Number, default: 100, min: 1 },
     updatedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",

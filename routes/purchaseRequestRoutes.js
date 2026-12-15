@@ -1,6 +1,7 @@
 const express = require("express");
 
 const {
+  getDeliveryQuote,
   createPurchaseRequest,
   getFarmerPurchaseRequests,
   respondToPurchaseRequest,
@@ -10,6 +11,8 @@ const protect = require("../middleware/authMiddleware");
 const authorizeRoles = require("../middleware/roleMiddleware");
 
 const router = express.Router();
+
+router.post("/delivery-quote", protect, authorizeRoles("buyer", "farmer"), getDeliveryQuote);
 
 // Buyers can create purchase requests
 router.post(

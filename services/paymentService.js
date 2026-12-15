@@ -34,7 +34,7 @@ async function createPaymentIntent({ amount }) {
     typeof amount !== "number" ||
     !Number.isFinite(amount) ||
     amount <= 0 ||
-    !Number.isSafeInteger(Math.round(amount * 100))
+    !Number.isSafeInteger(amount)
   ) {
     throw new Error("Invalid payment amount");
   }
@@ -74,14 +74,18 @@ async function createPaymentIntent({ amount }) {
     !validAmount
   ) {
     console.error("Modem Pay validation failed:", {
-      hasId: Boolean(intent.id),
+      hasId: typeof providerPaymentId === "string" && Boolean(providerPaymentId.trim()),
+      requestedAmount: amount,
+      returnedAmount: providerAmount,
       hasPaymentLink: validLink,
       currencyMatches: intent.currency === "GMD",
       amountMatches: validAmount,
       responseKeys: Object.keys(intent),
     });
 
-    throw new Error("Modem Pay returned an invalid payment intent");
+    throw Object.assign(new Error("Modem Pay returned an invalid payment intent"), {
+      providerPaymentId: typeof providerPaymentId === "string" && providerPaymentId.trim() ? providerPaymentId : null,
+    });
   }
 
   return {

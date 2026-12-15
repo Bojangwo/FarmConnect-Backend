@@ -14,13 +14,15 @@ const auditLogSchema = new mongoose.Schema(
       required: true,
       immutable: true,
       enum: [
-        "USER_STATUS_CHANGED",
-        "PRODUCT_REMOVED",
-        "PRODUCT_RESTORED",
-        "PAYMENT_SETTINGS_UPDATED",
-        "PAYOUT_RECORDED",
-        "PAYOUT_DETAILS_VERIFIED",
-      ],
+  "USER_STATUS_CHANGED",
+  "PRODUCT_REMOVED",
+  "PRODUCT_RESTORED",
+  "PAYMENT_SETTINGS_UPDATED",
+  "PAYOUT_RECORDED",
+  "PAYOUT_DETAILS_VERIFIED",
+  "DELIVERY_AGENT_CREATED",
+  "DELIVERY_AGENT_PASSWORD_RESET",
+],
     },
 
     targetType: {

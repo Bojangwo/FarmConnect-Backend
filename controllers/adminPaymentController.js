@@ -3,13 +3,14 @@ const PaymentSettings = require("../models/PaymentSettings");
 const Order = require("../models/Order");
 const Payout = require("../models/Payout");
 const User = require("../models/User");
+const { eligible, entries, prepare } = require("../services/payoutService");
 const createAuditLog = require("../utils/createAuditLog");
 
 const getSettings = async (_req, res) => {
   try {
     const settings = await PaymentSettings.findOne({ key: "default" }).lean();
     return res.json({
-      settings: settings || { commissionRate: 1, deliveryFee: 0 },
+      settings: { commissionRate: 1, deliveryFee: 0, deliveryPricingMode: "fixed", deliveryBaseFee: 50, deliveryIncludedKm: 3, deliveryPerKm: 10, deliveryMaxKm: 100, ...settings },
     });
   } catch (e) {
     return res.status(500).json({ message: "Could not load payment settings" });
@@ -28,7 +29,7 @@ const updateSettings = async (req, res) => {
       typeof deliveryFee !== "number" ||
       !Number.isFinite(deliveryFee) ||
       deliveryFee < 0 ||
-      Math.round(deliveryFee * 100) !== deliveryFee * 100
+      Math.abs(Math.round(deliveryFee * 100) - deliveryFee * 100) > 1e-7
     ) {
       return res.status(400).json({
         message:
@@ -40,12 +41,24 @@ const updateSettings = async (req, res) => {
       key: "default",
     }).lean();
 
+    const pricing = {};
+    const defaults = { deliveryPricingMode: "fixed", deliveryBaseFee: 50, deliveryIncludedKm: 3, deliveryPerKm: 10, deliveryMaxKm: 100 };
+    for (const key of Object.keys(defaults)) pricing[key] = req.body[key] ?? previousSettings?.[key] ?? defaults[key];
+    if (!["fixed", "distance"].includes(pricing.deliveryPricingMode) ||
+        ![pricing.deliveryBaseFee, pricing.deliveryIncludedKm, pricing.deliveryPerKm, pricing.deliveryMaxKm].every(v => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 100000) ||
+        pricing.deliveryMaxKm < 1 || pricing.deliveryMaxKm > 1000 || pricing.deliveryIncludedKm > pricing.deliveryMaxKm ||
+        [pricing.deliveryBaseFee, pricing.deliveryPerKm].some(v => Math.abs(Math.round(v*100)-v*100)>1e-7)) {
+      return res.status(400).json({message: "Invalid distance pricing settings"});
+    }
+    if (pricing.deliveryPricingMode === "distance" && !process.env.ORS_API_KEY) return res.status(409).json({message: "Configure routing API key first"});
+
     const settings = await PaymentSettings.findOneAndUpdate(
       { key: "default" },
       {
         $set: {
           commissionRate,
           deliveryFee,
+          ...pricing,
           updatedBy: req.user.id,
         },
       },
@@ -70,6 +83,7 @@ const updateSettings = async (req, res) => {
         updated: {
           commissionRate: settings.commissionRate,
           deliveryFee: settings.deliveryFee,
+          ...pricing,
         },
       },
       ipAddress: req.ip,
@@ -104,7 +118,11 @@ const getFinancialSummary = async (_req, res) => {
     ]);
     const sum = (key) =>
       Math.round(orders.reduce((n, o) => n + (o[key] || 0), 0) * 100) / 100;
+    const candidates = await Order.find(eligible).select("orderNumber farmer deliveryAgent subtotal deliveryFee totalAmount commissionAmount farmerEarnings deliveryEarnings").lean();
+    const existing = new Set(payouts.map(p => `${p.order?._id}:${p.recipientType}`));
+    const recoverableOrders = candidates.filter(o => entries(o) && entries(o).some(e => !existing.has(`${o._id}:${e.recipientType}`))).map(o => ({_id:o._id, orderNumber:o.orderNumber}));
     return res.json({
+      recoverableOrders,
       summary: {
         paidOrders: orders.length,
         collectedGross: sum("totalAmount"),
@@ -130,69 +148,18 @@ const getFinancialSummary = async (_req, res) => {
 };
 
 const preparePayouts = async (req, res) => {
+  let session;
   try {
-    if (!mongoose.Types.ObjectId.isValid(req.params.orderId))
-      return res.status(400).json({ message: "Invalid order ID" });
-    const order = await Order.findById(req.params.orderId).lean();
-    if (!order) return res.status(404).json({ message: "Order not found" });
-    if (
-      order.paymentStatus !== "paid" ||
-      order.status !== "completed" ||
-      order.deliveryStatus !== "delivered" ||
-      !order.buyerConfirmedDelivery ||
-      !order.deliveryAgent
-    ) {
-      return res.status(409).json({
-        message:
-          "Order must be paid, delivered and buyer-confirmed with an assigned delivery agent",
-      });
-    }
-    // Do not silently apply new rates to legacy orders lacking a financial snapshot.
-    if (
-      ![
-        order.commissionAmount,
-        order.farmerEarnings,
-        order.deliveryEarnings,
-      ].every((v) => typeof v === "number")
-    ) {
-      return res.status(409).json({
-        message:
-          "Legacy order needs a reviewed financial breakdown before payout",
-      });
-    }
-    const entries = [
-      {
-        recipientType: "farmer",
-        recipient: order.farmer,
-        amount: order.farmerEarnings,
-      },
-      {
-        recipientType: "deliveryAgent",
-        recipient: order.deliveryAgent,
-        amount: order.deliveryEarnings,
-      },
-    ];
-    for (const entry of entries) {
-      await Payout.updateOne(
-        { order: order._id, recipientType: entry.recipientType },
-        {
-          $setOnInsert: {
-            order: order._id,
-            ...entry,
-            currency: "GMD",
-            status: "pending",
-          },
-        },
-        { upsert: true },
-      );
-    }
-    return res.json({
-      message: "Payouts prepared (not transferred)",
-      payouts: await Payout.find({ order: order._id }),
+    if (!mongoose.Types.ObjectId.isValid(req.params.orderId)) return res.status(400).json({message:"Invalid order ID"});
+    session = await mongoose.startSession();
+    await session.withTransaction(async () => {
+      const order = await Order.findOne({_id:req.params.orderId,...eligible}).session(session).lean();
+      if (!order || !entries(order)) throw Object.assign(new Error("Order is not eligible or requires financial review"),{statusCode:409});
+      await prepare(order, session);
     });
-  } catch (e) {
-    return res.status(500).json({ message: "Could not prepare payouts" });
-  }
+    return res.json({message:"Payout records prepared (no transfer initiated)",payouts:await Payout.find({order:req.params.orderId})});
+  } catch(e) { return res.status(e.statusCode || 500).json({message:e.statusCode ? e.message : "Could not prepare payouts"}); }
+  finally { if(session) await session.endSession(); }
 };
 
 const markPayoutPaid = async (req, res) => {

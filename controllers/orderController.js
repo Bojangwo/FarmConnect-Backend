@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
 const Order = require("../models/Order");
 const Payment = require("../models/Payment");
+const { prepare: preparePayoutRecords, entries: payoutEntries } = require("../services/payoutService");
 const Review = require("../models/Review");
 const Product = require("../models/Product");
 const User = require("../models/User");
@@ -640,6 +641,7 @@ const getDeliveryHistory = async (req, res) => {
 };
 
 const confirmDelivery = async (req, res) => {
+  let session;
   try {
     const { orderId } = req.params;
 
@@ -650,51 +652,24 @@ const confirmDelivery = async (req, res) => {
       });
     }
 
-    // Only the buyer who placed the order can confirm it.
-    const order = await Order.findOne({
-      _id: orderId,
-      buyer: req.user.id,
+    session = await mongoose.startSession();
+    let order;
+    await session.withTransaction(async () => {
+      order = await Order.findOne({ _id: orderId, buyer: req.user.id }).session(session);
+      if (!order) throw Object.assign(new Error("Order not found"), {statusCode:404});
+      if (order.buyerConfirmedDelivery || order.status !== "ready_for_delivery" || order.deliveryStatus !== "delivered" || order.paymentStatus !== "paid" || !order.deliveryAgent) throw Object.assign(new Error("Order is not eligible for delivery confirmation"), {statusCode:409});
+      if (!payoutEntries(order)) throw Object.assign(new Error("Order financial breakdown requires review"), {statusCode:409});
+      order.buyerConfirmedDelivery = true;
+      order.buyerConfirmedAt = new Date();
+      order.status = "completed";
+      order.set("deliveryTracking.buyerLiveLocation", undefined);
+      order.markModified("deliveryTracking.buyerLiveLocation");
+      order.set("deliveryTracking.currentLocation", undefined);
+      order.markModified("deliveryTracking.currentLocation");
+      await order.save({session});
+      await preparePayoutRecords(order, session);
     });
-
-    if (!order) {
-      return res.status(404).json({
-        message: "Order not found or does not belong to you",
-      });
-    }
-
-    // Prevent repeated confirmations.
-    if (order.buyerConfirmedDelivery) {
-      return res.status(400).json({
-        message: "Delivery has already been confirmed",
-      });
-    }
-
-    // The delivery agent must first mark the order as delivered.
-    if (order.deliveryStatus !== "delivered") {
-      return res.status(400).json({
-        message: "You can only confirm an order that has been delivered",
-      });
-    }
-
-    // Ensure the order is still awaiting completion.
-    if (order.status !== "ready_for_delivery") {
-      return res.status(400).json({
-        message: "This order cannot be completed in its current status",
-      });
-    }
-
-    order.buyerConfirmedDelivery = true;
-    order.buyerConfirmedAt = new Date();
-    order.status = "completed";
-
-    order.set("deliveryTracking.buyerLiveLocation", undefined);
-    order.markModified("deliveryTracking.buyerLiveLocation");
-
-    order.set("deliveryTracking.currentLocation", undefined);
-    order.markModified("deliveryTracking.currentLocation");
-
-    await order.save();
-
+    try {
     await createNotification({
       recipient: order.farmer,
       type: "delivery_confirmed",
@@ -713,6 +688,7 @@ const confirmDelivery = async (req, res) => {
       });
     }
 
+    } catch (notificationError) { console.error("Delivery confirmation notification:", notificationError); }
     return res.status(200).json({
       message: "Delivery confirmed successfully",
       order,
@@ -720,10 +696,10 @@ const confirmDelivery = async (req, res) => {
   } catch (error) {
     console.error("Confirm delivery error:", error);
 
-    return res.status(500).json({
-      message: "Server error while confirming delivery",
+    return res.status(error.statusCode || 500).json({
+      message: error.statusCode ? error.message : "Server error while confirming delivery",
     });
-  }
+  } finally { if (session) await session.endSession(); }
 };
 
 const updateDeliveryLocation = async (req, res) => {

@@ -1,3 +1,5 @@
+const Order = require("../models/Order");
+const { eligible, entries } = require("../services/payoutService");
 const Payout = require("../models/Payout");
 const User = require("../models/User");
 
@@ -20,6 +22,12 @@ const getMyEarnings = async (req, res) => {
       });
     }
 
+    const role = user.role;
+    if (!["farmer", "deliveryAgent"].includes(role)) return res.status(403).json({message:"Not authorized"});
+    const orders = await Order.find({...eligible,[role]:userId}).lean();
+    const recorded = new Set(payouts.filter(p => p.recipientType === role).map(p => String(p.order?._id)));
+    const missing = orders.filter(o => !recorded.has(String(o._id))).map(o => ({order:o, entry:entries(o)?.find(e => e.recipientType === role)})).filter(o => o.entry);
+    const unprepared = missing.reduce((sum,o) => sum + o.entry.amount,0);
     const round = (value) => Math.round(value * 100) / 100;
 
     const pending = payouts
@@ -37,7 +45,8 @@ const getMyEarnings = async (req, res) => {
         payoutDetails: user.payoutDetails || null,
       },
       summary: {
-        totalAllocated: round(pending + paid),
+        totalAllocated: round(pending + paid + unprepared),
+        unpreparedEarnings: round(unprepared),
         pendingPayouts: round(pending),
         recordedPayouts: round(paid),
         payoutCount: payouts.length,

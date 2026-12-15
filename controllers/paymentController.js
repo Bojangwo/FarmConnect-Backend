@@ -57,12 +57,12 @@ const initiatePayment = async (req, res) => {
     }
 
     if (
-      !Number.isFinite(order.totalAmount) ||
+      !Number.isSafeInteger(order.totalAmount) ||
       order.totalAmount <= 0 ||
       order.currency !== "GMD"
     ) {
       return res.status(400).json({
-        message: "Invalid order payment amount or currency",
+        message: "This order requires a positive whole-dalasi total. Contact support for an older fractional order.",
       });
     }
 
@@ -156,6 +156,13 @@ const initiatePayment = async (req, res) => {
     } catch (error) {
       // A gateway timeout may mean an intent was created remotely.
       // Keep the local attempt reserved until its outcome is reconciled.
+      if (error.providerPaymentId) {
+        try {
+          await Payment.updateOne({ _id: payment._id, status: "initializing" }, { $set: { providerPaymentId: error.providerPaymentId, failureReason: "Provider response failed validation; manual reconciliation required" } });
+        } catch (saveError) {
+          console.error("Could not preserve provider reference:", saveError.message);
+        }
+      }
       console.error("Payment initiation error:", error.message);
 
       return res.status(502).json({
